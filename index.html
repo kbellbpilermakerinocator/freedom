@@ -168,6 +168,17 @@ button.clr[data-armed="1"]{background:var(--over);border-color:var(--over);color
 ul.log{list-style:none;margin:0;padding:0}
 ul.log li{display:flex;align-items:baseline;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
 ul.log li:last-child{border-bottom:none}
+ul.log li.hdr{padding:0 0 6px;border-bottom:1px solid var(--line)}
+ul.log li.hdr span{font-family:var(--display);font-size:10px;font-weight:600;letter-spacing:.09em;
+  text-transform:uppercase;color:var(--muted)}
+ul.log li.hdr .h1{flex:1}
+ul.log li.hdr .h2{white-space:nowrap}
+ul.log li.hdr .h3{min-width:38px;text-align:right;white-space:nowrap}
+ul.log li.hdr .h4{width:19px}
+.qbtn{font-size:12px;color:var(--muted);background:none;border:none;border-bottom:1px dotted var(--muted);
+  padding:0 1px 1px;cursor:pointer;font-variant-numeric:tabular-nums;min-width:48px;text-align:center}
+.qin{width:66px;font-size:12px;padding:2px 5px;border:1px solid var(--line);border-radius:6px;
+  background:var(--bg);color:var(--ink)}
 .item{flex:1;min-width:0}
 .item .nm{display:block}
 .item .sub{font-size:12px;color:var(--muted)}
@@ -178,6 +189,9 @@ ul.log li:last-child{border-bottom:none}
 button.x{border:none;background:none;color:var(--muted);cursor:pointer;font-size:17px;line-height:1;padding:0 2px}
 .empty{color:var(--muted);font-size:14px;padding:6px 0}
 .unknown{color:var(--over)}
+.scanrow{display:flex;align-items:center;gap:9px;margin-top:9px;flex-wrap:wrap}
+#scanbox{margin-top:10px;text-align:center}
+#scanvid{width:100%;max-width:420px;border-radius:12px;background:#000;aspect-ratio:4/3;object-fit:cover}
 
 table.wk{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 table.wk th{font-family:var(--display);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:right;font-weight:600;padding:0 0 6px}
@@ -227,6 +241,14 @@ td.d-over{color:var(--over)}
   <div class="entry">
     <input type="text" id="food" placeholder="500g chicken thigh, 3 beers, coffee" autocomplete="off" enterkeyhint="done">
     <button class="go" id="add">Add</button>
+  </div>
+  <div class="scanrow">
+    <button type="button" class="chip" id="scanbtn">Scan a barcode</button>
+    <span class="sub" id="scanmsg"></span>
+  </div>
+  <div id="scanbox" hidden>
+    <video id="scanvid" playsinline muted></video>
+    <button type="button" class="chip" id="scanstop">Stop</button>
   </div>
   <div class="hint" id="hint"><b>📷 reads a nutrition panel</b> — take a photo or pick a screenshot from your gallery, and it lifts the numbers straight off. Otherwise type it: <code>1kg drums</code>, <code>8 pirate lifes</code>, <code>2 eggs</code>, <code>600cal pizza</code>. Commas separate items.</div>
   <div class="quick" id="quick"></div>
@@ -726,6 +748,12 @@ function render(){
   const log=document.getElementById("log");
   log.innerHTML="";
   if(!state.items.length){log.innerHTML='<li class="empty">Nothing logged yet today.</li>';}
+  else{
+    const h=document.createElement("li");h.className="hdr";
+    h.innerHTML='<span class="h1">Item</span><span class="h2">Calories</span>'
+              + '<span class="h3">Protein</span><span class="h4"></span>';
+    log.appendChild(h);
+  }
   state.items.forEach((it,i)=>{
     const li=document.createElement("li");
     if(flash&&i>=flash.from&&i<flash.to) li.className="added";
@@ -747,7 +775,24 @@ function render(){
       const st=document.createElement("div");st.className="step";
       const minus=document.createElement("button");minus.type="button";minus.textContent="−";
       minus.setAttribute("aria-label","Less "+it.name);
-      const q=document.createElement("span");q.className="q";q.textContent=it.note;
+      const q=document.createElement("button");q.type="button";q.className="qbtn";
+      q.textContent=it.note;
+      q.title="Tap to type the exact amount";
+      q.setAttribute("aria-label","Set exact amount for "+it.name);
+      q.onclick=()=>{
+        const inp=document.createElement("input");
+        inp.type="number";inp.inputMode="decimal";inp.className="qin";
+        inp.value=Math.round(it.qty*10)/10;
+        inp.setAttribute("aria-label","Amount in "+(it.u==="g"?"grams":it.u==="ml"?"millilitres":"serves"));
+        const commit=()=>{
+          const v=parseFloat(inp.value);
+          if(isFinite(v)&&v>0){ it.qty=v; recalc(it); save(); buzz(12); }
+          render();
+        };
+        inp.onblur=commit;
+        inp.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();inp.blur();}};
+        q.replaceWith(inp);inp.focus();inp.select();
+      };
       const plus=document.createElement("button");plus.type="button";plus.textContent="+";
       plus.setAttribute("aria-label","More "+it.name);
       minus.onclick=()=>{const s=stepOf(it);
@@ -758,6 +803,8 @@ function render(){
       st.append(minus,q,plus);
       if(it.looking){const sp=document.createElement("span");sp.className="spin";sp.style.margin="0 0 0 8px";st.appendChild(sp);}
       d.appendChild(st);
+      if(it.off){const ob=document.createElement("span");ob.className="sub";ob.style.display="block";
+                 ob.textContent=it.off;d.appendChild(ob);}
     }else{
       const sb=document.createElement("span");sb.className="sub";sb.textContent=it.note||"";d.appendChild(sb);
     }
@@ -844,6 +891,7 @@ function save(){
           // keep the per-unit figures so the +/− buttons survive a reload
           if(i.bc!==undefined){o.bc=i.bc;o.bp=i.bp;o.u=i.u;o.qty=i.qty;}
           if(i.pw!==undefined)o.pw=i.pw;
+        if(i.off)o.off=i.off;
           if(i.key)o.key=i.key;
           return o;
         }),
@@ -1100,12 +1148,16 @@ async function lookUp(it){
       const p100  = isFinite(n.proteins_100g) ? +n.proteins_100g : 0;
       const serveG = isFinite(p.serving_quantity) ? +p.serving_quantity : null;
       const grams  = it.g || serveG || 100;
-      it.name = ((p.brands ? p.brands.split(",")[0].trim()+" " : "") + (p.product_name||terms)).slice(0,60)
-                + " (" + Math.round(grams) + "g)";
+      let nm = (p.brands ? p.brands.split(",")[0].trim()+" " : "") + (p.product_name||terms);
+      nm = nm.replace(/\s*[-–—]\s*\d+\s*(pack|pk|pce|pieces?|slices?|serves?)\b.*$/i,"")  // "- 45 pack"
+             .replace(/\s*\(\s*\d+\s*(g|ml|kg|l)\s*\)\s*$/i,"")
+             .replace(/\s+/g," ").trim();
+      it.name = nm.slice(0,52);
       it.kcal = Math.round(c100 * grams / 100);
       it.prot = Math.round(p100 * grams / 100 * 10) / 10;
-      it.note = "Open Food Facts" + (it.g ? "" : (serveG ? " · one serve" : " · per 100g"));
+      it.off = Math.round(c100) + " cal per 100g · Open Food Facts";
       it.bc = c100; it.bp = p100; it.u = "g"; it.pw = Math.round(grams); it.qty = grams;
+      recalc(it);
       delete it.loose;
     }
   }catch(e){ /* offline or nothing found */ }
@@ -1258,7 +1310,9 @@ document.getElementById("importfile").onchange=function(){
 /* ---------- start ---------- */
 document.getElementById("hint").innerHTML =
   "Type what you ate &mdash; <b>1 cup rice</b>, <b>200g chicken breast</b>, <b>2 eggs</b>, <b>600cal pizza</b>. "
-+ "Commas separate items. <b>Name the brand</b> on packaged food and it looks the product up.";
++ "Commas separate items. <b>Name the brand</b> on packaged food and it looks the product up. "
++ "For anything in a packet, <b>scan the barcode</b> instead &mdash; that gets the exact product. "
++ "Then <b>tap the weight</b> under any item to type what the scales said.";
 
 document.getElementById("add").onclick=addFromInput;
 input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();addFromInput();}});
@@ -1283,6 +1337,90 @@ document.getElementById("wsave").onclick=()=>{
   state.weight=v;el.value="";save();render();
   if(db){try{db.doc("weights/"+DATE).set({date:DATE,kg:v});}catch(e){}}
 };
+
+
+/* ---------- barcode scanning: Open Food Facts is indexed by barcode,
+              so this is far more exact than guessing from a typed name ---------- */
+const scanBtn  = document.getElementById("scanbtn");
+const scanBox  = document.getElementById("scanbox");
+const scanVid  = document.getElementById("scanvid");
+const scanStop = document.getElementById("scanstop");
+const scanMsg  = document.getElementById("scanmsg");
+let reader=null, scanning=false;
+function scanSay(t){ scanMsg.textContent=t||""; }
+
+function loadZXing(){
+  if(window.ZXing) return Promise.resolve(true);
+  return new Promise(res=>{
+    const sc=document.createElement("script");
+    sc.src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+    sc.onload =()=>res(!!window.ZXing);
+    sc.onerror=()=>res(false);
+    document.head.appendChild(sc);
+  });
+}
+
+async function startScan(){
+  if(scanning) return;
+  scanSay("Starting the camera…");
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    scanSay("This browser won't give the page a camera."); return;
+  }
+  const ok = await loadZXing();
+  if(!ok){ scanSay("Couldn't load the scanner — you're probably offline."); return; }
+  try{
+    reader = new ZXing.BrowserMultiFormatReader();
+    scanBox.hidden=false; scanning=true; scanBtn.disabled=true; scanSay("Point it at the barcode.");
+    await reader.decodeFromConstraints(
+      {video:{facingMode:{ideal:"environment"}}}, scanVid,
+      (result)=>{ if(result){ const code=result.getText(); stopScan(); buzz(25); byBarcode(code); } });
+  }catch(e){
+    stopScan();
+    scanSay(/NotAllowed|Permission/i.test(String(e&&e.name)+String(e&&e.message))
+      ? "Camera blocked — allow it for this site in Settings."
+      : "Couldn't open the camera.");
+  }
+}
+
+function stopScan(){
+  scanning=false; scanBtn.disabled=false; scanBox.hidden=true;
+  try{ reader && reader.reset && reader.reset(); }catch(e){}
+  try{
+    const st=scanVid.srcObject;
+    if(st && st.getTracks) st.getTracks().forEach(t=>t.stop());
+    scanVid.srcObject=null;
+  }catch(e){}
+}
+scanBtn.onclick=startScan;
+scanStop.onclick=()=>{ stopScan(); scanSay(""); };
+
+async function byBarcode(code){
+  scanSay("Looking up "+code+"…");
+  try{
+    const url="https://world.openfoodfacts.org/api/v2/product/"+encodeURIComponent(code)
+            + ".json?fields=product_name,brands,serving_quantity,nutriments";
+    const r=await fetch(url,{headers:{"Accept":"application/json"}});
+    const d=await r.json();
+    const p=(d && d.product) || null;
+    const c100 = p ? kcalFrom(p.nutriments) : null;
+    if(!p || !(c100>0)){ scanSay("That barcode isn't in the database — type it in instead."); return; }
+    const p100 = isFinite(p.nutriments.proteins_100g) ? +p.nutriments.proteins_100g : 0;
+    const serveG = isFinite(p.serving_quantity) ? +p.serving_quantity : null;
+    const grams  = serveG || 100;
+    let nm=(p.brands?p.brands.split(",")[0].trim()+" ":"")+(p.product_name||("Barcode "+code));
+    nm=nm.replace(/\s*[-–—]\s*\d+\s*(pack|pk|pce|pieces?|slices?|serves?)\b.*$/i,"")
+         .replace(/\s+/g," ").trim().slice(0,52);
+    const it={name:nm,u:"g",bc:c100,bp:p100,pw:Math.round(grams),qty:grams,
+              off:Math.round(c100)+" cal per 100g · Open Food Facts",raw:nm};
+    recalc(it);
+    const from=state.items.length;
+    state.items.push(it);
+    flash={from:from,to:state.items.length};
+    save(); render(); buzz();
+    scanSay("");
+    toast(nm.slice(0,30)+" added — tap the weight to set yours");
+  }catch(e){ scanSay("Lookup failed — check the connection."); }
+}
 
 loadLocal();render();showLearnedCount();renderQuick();
 
