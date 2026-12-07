@@ -190,6 +190,10 @@ button.x{border:none;background:none;color:var(--muted);cursor:pointer;font-size
 .empty{color:var(--muted);font-size:14px;padding:6px 0}
 .unknown{color:var(--over)}
 .scanrow{display:flex;align-items:center;gap:9px;margin-top:9px;flex-wrap:wrap}
+.scanrow .sub,#confirm .sub{font-size:12px;color:var(--muted);line-height:1.45}
+label.chip{display:inline-block;cursor:pointer}
+.vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0}
 #scanbox{margin-top:10px;text-align:center}
 #scanvid{width:100%;max-width:420px;border-radius:12px;background:#000;aspect-ratio:4/3;object-fit:cover}
 #confirm{margin-top:11px;border:1px solid var(--line);border-radius:12px;padding:11px}
@@ -253,8 +257,8 @@ td.d-over{color:var(--over)}
   </div>
   <div class="scanrow">
     <button type="button" class="chip" id="scanbtn">Scan a barcode</button>
-    <button type="button" class="chip" id="photobtn">Photo of the label</button>
-    <input type="file" id="photoin" accept="image/*" capture="environment" hidden>
+    <label class="chip" id="photobtn" for="photoin" role="button" tabindex="0">Photo of the label</label>
+    <input type="file" id="photoin" accept="image/*" class="vh">
     <span class="sub" id="scanmsg"></span>
   </div>
   <div id="confirm" hidden></div>
@@ -1464,12 +1468,27 @@ function gtinFrom(raw){
   return null;
 }
 
+let BCMEM={};
+try{const r=localStorage.getItem("tally:barcodes"); if(r) BCMEM=JSON.parse(r)||{};}catch(e){}
+function rememberBarcode(code,d){
+  if(!code) return;
+  BCMEM[code]={name:d.name,c100:d.c100,p100:d.p100,serve:d.serve};
+  try{localStorage.setItem("tally:barcodes",JSON.stringify(BCMEM));}catch(e){}
+}
+
 async function byBarcode(raw){
   const code=gtinFrom(raw);
   if(!code){
     scanSay(/^https?:/i.test(String(raw))
       ? "That QR is just a web link, no product code in it — photograph the label instead."
       : "Couldn't read a product code from that.");
+    return;
+  }
+  const mine=BCMEM[code];
+  if(mine && isFinite(mine.c100)){
+    scanSay("");
+    confirmPanel({name:mine.name,c100:mine.c100,p100:mine.p100,serve:mine.serve||100,
+                  code:code,src:"your own entry for this barcode"});
     return;
   }
   scanSay("Looking up "+code+"…");
@@ -1480,14 +1499,19 @@ async function byBarcode(raw){
     const d=await r.json();
     const p=(d&&d.product)||null;
     const c100=p?kcalFrom(p.nutriments):null;
-    if(!p||!(c100>0)){ scanSay("That barcode isn't in the database — photograph the label instead."); return; }
+    if(!p||!(c100>0)){
+      scanSay("");
+      confirmPanel({name:"",c100:null,p100:null,serve:100,code:code,
+                    src:"barcode "+code+", which isn't in the database — copy the panel off the packet and I'll remember it"});
+      return;
+    }
     const p100=isFinite(p.nutriments.proteins_100g)?+p.nutriments.proteins_100g:0;
     const serveG=isFinite(p.serving_quantity)?+p.serving_quantity:null;
     let nm=(p.brands?p.brands.split(",")[0].trim()+" ":"")+(p.product_name||("Barcode "+code));
     nm=nm.replace(/\s*[-–—]\s*\d+\s*(pack|pk|pce|pieces?|slices?|serves?)\b.*$/i,"")
          .replace(/\s+/g," ").trim().slice(0,52);
     scanSay("");
-    confirmPanel({name:nm,c100:c100,p100:p100,serve:serveG||100,src:"Barcode "+code});
+    confirmPanel({name:nm,c100:c100,p100:p100,serve:serveG||100,code:code,src:"barcode "+code});
   }catch(e){ scanSay("Lookup failed — check the connection."); }
 }
 
@@ -1523,6 +1547,7 @@ function confirmPanel(d){
     const it={name:(nIn.value||"Label item").slice(0,52),u:"g",bc:c,bp:isFinite(pr)?pr:0,
               pw:Math.round(g),qty:g,off:Math.round(c)+" cal per 100g · "+(d.src||"from the label")};
     recalc(it);
+    if(d.code) rememberBarcode(d.code,{name:it.name,c100:c,p100:isFinite(pr)?pr:0,serve:g});
     const from=state.items.length;
     state.items.push(it); flash={from:from,to:state.items.length};
     save();render();buzz();
@@ -1533,9 +1558,10 @@ function confirmPanel(d){
 }
 
 /* ---------- reading an Australian nutrition panel off a photo ---------- */
-const photoBtn=document.getElementById("photobtn");
-const photoIn =document.getElementById("photoin");
-photoBtn.onclick=()=>photoIn.click();
+const photoIn=document.getElementById("photoin");
+document.getElementById("photobtn").addEventListener("keydown",e=>{
+  if(e.key==="Enter"||e.key===" "){e.preventDefault();photoIn.click();}
+});
 
 function loadTesseract(){
   if(window.Tesseract) return Promise.resolve(true);
