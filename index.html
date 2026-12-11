@@ -189,6 +189,13 @@ ul.log li.hdr .h4{width:19px}
 button.x{border:none;background:none;color:var(--muted);cursor:pointer;font-size:17px;line-height:1;padding:0 2px}
 .empty{color:var(--muted);font-size:14px;padding:6px 0}
 .unknown{color:var(--over)}
+#sugg{margin-top:6px;border:1px solid var(--line);border-radius:10px;overflow:hidden auto;max-height:244px}
+#sugg button{display:flex;width:100%;align-items:baseline;gap:9px;text-align:left;background:none;
+  border:none;border-bottom:1px solid var(--line);padding:9px 11px;cursor:pointer;color:var(--ink);font:inherit}
+#sugg button:last-child{border-bottom:none}
+#sugg button[aria-selected="true"]{background:var(--line)}
+#sugg .sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sugg .sk{font-family:var(--display);font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
 .scanrow{display:flex;align-items:center;gap:9px;margin-top:9px;flex-wrap:wrap}
 .scanrow .sub,#confirm .sub{font-size:12px;color:var(--muted);line-height:1.45}
 label.chip{display:inline-block;cursor:pointer}
@@ -255,6 +262,7 @@ td.d-over{color:var(--over)}
     <input type="text" id="food" placeholder="500g chicken thigh, 3 beers, coffee" autocomplete="off" enterkeyhint="done">
     <button class="go" id="add">Add</button>
   </div>
+  <div id="sugg" hidden role="listbox" aria-label="Matching foods"></div>
   <div class="scanrow">
     <button type="button" class="chip" id="scanbtn">Scan a barcode</button>
     <label class="chip" id="photobtn" for="photoin" role="button" tabindex="0">Photo of the label</label>
@@ -1121,7 +1129,7 @@ function addFromInput(){
   const from=state.items.length;
   added.forEach(it=>state.items.push(it));
   flash={from:from,to:state.items.length};
-  input.value="";save();render();buzz();
+  input.value="";hideSugg();save();render();buzz();
   const check=added.filter(it=>it.kcal===null||it.loose);
   try{
   toast(check.length&&OFF_ON ? "Looking up "+check.length+" item"+(check.length>1?"s":"")+"…"
@@ -1365,8 +1373,7 @@ const scanBox  = document.getElementById("scanbox");
 const scanVid  = document.getElementById("scanvid");
 const scanStop = document.getElementById("scanstop");
 const scanMsg  = document.getElementById("scanmsg");
-let reader=null, native=null, scanning=false, scanTimer=null, rotIdx=0;
-const ROTS=[0,90,180,270];
+let native=null, scanning=false, scanTimer=null, rotIdx=0;
 function scanSay(t){ scanMsg.textContent=t||""; }
 
 function loadZXing(){
@@ -1379,35 +1386,69 @@ function loadZXing(){
   });
 }
 
-/* draw the current frame onto a canvas, turned by `deg` */
-function frameCanvas(deg){
-  const w=scanVid.videoWidth, h=scanVid.videoHeight;
-  if(!w||!h) return null;
+/* Decoding: BrowserMultiFormatReader has no canvas entry point in this
+   version, so build the bitmap ourselves. ZXing reads horizontal bars only,
+   so each frame is tried upright and turned 90 degrees, full-frame and
+   centre-cropped, with a white margin added because a barcode butted up
+   against the edge of the frame will not decode. */
+let zxReader=null;
+function zxInit(){
+  if(zxReader||!window.ZXing) return zxReader;
+  const h=new Map();
+  h.set(ZXing.DecodeHintType.TRY_HARDER,true);
+  h.set(ZXing.DecodeHintType.ALSO_INVERTED,true);
+  zxReader=new ZXing.MultiFormatReader();
+  zxReader.setHints(h);
+  return zxReader;
+}
+function decodeCanvas(c){
+  const rd=zxInit(); if(!rd) return null;
+  try{
+    const src=new ZXing.HTMLCanvasElementLuminanceSource(c);
+    const bm=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src));
+    const r=rd.decode(bm);
+    return r?r.getText():null;
+  }catch(e){ return null; }
+  finally{ try{rd.reset();}catch(e){} }
+}
+
+/* one frame -> a padded canvas, optionally turned and/or zoomed into the middle */
+function frameCanvas(deg,crop){
+  const vw=scanVid.videoWidth, vh=scanVid.videoHeight;
+  if(!vw||!vh) return null;
+  let sx=0,sy=0,sw=vw,sh=vh;
+  if(crop){ sw=Math.round(vw*0.72); sh=Math.round(vh*0.72);
+            sx=Math.round((vw-sw)/2); sy=Math.round((vh-sh)/2); }
+  const PAD=40;
+  const turned = deg%180!==0;
   const c=document.createElement("canvas");
-  if(deg%180===0){ c.width=w; c.height=h; } else { c.width=h; c.height=w; }
-  const x=c.getContext("2d");
+  c.width  = (turned?sh:sw)+PAD*2;
+  c.height = (turned?sw:sh)+PAD*2;
+  const x=c.getContext("2d",{willReadFrequently:true});
+  x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height);
   x.translate(c.width/2,c.height/2);
-  x.rotate(deg*Math.PI/180);
-  x.drawImage(scanVid,-w/2,-h/2,w,h);
+  if(deg) x.rotate(deg*Math.PI/180);
+  x.drawImage(scanVid,sx,sy,sw,sh,-sw/2,-sh/2,sw,sh);
   return c;
 }
 
+const VARIANTS=[[0,false],[90,false],[0,true],[90,true]];
 async function tick(){
   if(!scanning) return;
   let code=null;
   try{
     if(native){
-      const hits=await native.detect(scanVid);          // any angle
-      if(hits && hits.length) code=hits[0].rawValue;
+      const hits=await native.detect(scanVid);          // any angle, where the phone has it
+      if(hits&&hits.length) code=hits[0].rawValue;
     }
-    if(!code && reader){
-      const c=frameCanvas(ROTS[rotIdx]);                 // one rotation per frame
-      rotIdx=(rotIdx+1)%ROTS.length;
-      if(c){ try{ const r=reader.decodeFromCanvas(c); if(r) code=r.getText(); }catch(e){} }
+    if(!code&&window.ZXing){
+      const v=VARIANTS[rotIdx]; rotIdx=(rotIdx+1)%VARIANTS.length;
+      const c=frameCanvas(v[0],v[1]);
+      if(c) code=decodeCanvas(c);
     }
   }catch(e){}
   if(code){ stopScan(); buzz(25); byBarcode(code); return; }
-  scanTimer=setTimeout(tick,120);
+  scanTimer=setTimeout(tick,90);
 }
 
 async function startScan(){
@@ -1421,14 +1462,9 @@ async function startScan(){
       try{ native=new window.BarcodeDetector({formats:["ean_13","ean_8","upc_a","upc_e","code_128","code_39","itf","qr_code","data_matrix"]}); }
       catch(e){ native=null; }
     }
-    if(!native){
-      const ok=await loadZXing();
-      if(!ok){ scanSay("Couldn't load the scanner — you're probably offline."); return; }
-      const hints=new Map();
-      hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
-      hints.set(ZXing.DecodeHintType.ALSO_INVERTED,true);
-      reader=new ZXing.BrowserMultiFormatReader(hints);
-    }
+    const ok=await loadZXing();
+    if(!ok&&!native){ scanSay("Couldn't load the scanner — you're probably offline."); return; }
+    zxInit();
     const stream=await navigator.mediaDevices.getUserMedia({
       video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:960}}});
     scanVid.srcObject=stream; await scanVid.play();
@@ -1446,7 +1482,6 @@ async function startScan(){
 function stopScan(){
   scanning=false; scanBtn.disabled=false; scanBox.hidden=true;
   clearTimeout(scanTimer);
-  try{ reader&&reader.reset&&reader.reset(); }catch(e){}
   try{
     const st=scanVid.srcObject;
     if(st&&st.getTracks) st.getTracks().forEach(t=>t.stop());
@@ -1657,6 +1692,101 @@ photoIn.onchange=async()=>{
     }
   }catch(e){ scanSay("Couldn't read that photo — try again with the panel filling the frame."); }
 };
+
+
+
+/* ---------- suggestions as she types ---------- */
+const suggBox=document.getElementById("sugg");
+let suggItems=[], suggAt=-1;
+
+/* the bit being typed is whatever follows the last comma */
+function lastSegment(v){
+  const i=v.lastIndexOf(",");
+  return {head:i<0?"":v.slice(0,i+1), seg:(i<0?v:v.slice(i+1))};
+}
+/* keep any quantity she already typed: "250g straw" -> "250g " + chosen name */
+function qtyPrefix(seg){
+  const m=seg.match(/^\s*((?:\d+(?:[.,]\d+)?\s*(?:g|gm|grams?|kg|ml|l|cups?|tbsp|tsp|slices?|x)?\s*)+)/i);
+  return m?m[1].replace(/\s+$/," "):"";
+}
+
+function suggFor(seg){
+  const q=seg.toLowerCase().replace(qtyPrefix(seg).toLowerCase(),"").trim();
+  if(q.length<1) return [];
+  const seen=new Set(), out=[];
+  const push=(label,insert,note,rank)=>{
+    const k=label.toLowerCase(); if(seen.has(k)) return; seen.add(k);
+    /* an alias match counts, but something actually named for it ranks higher:
+       typing "corn" should reach corn kernels before corn thins */
+    const nr = k.startsWith(q) ? 0 : (k.includes(q) ? 1 : 2);
+    out.push({label:label,insert:insert,note:note,rank:rank,nr:nr});
+  };
+  FOODS.forEach(f=>{
+    let best=null;
+    for(const a of f.a){
+      const i=a.indexOf(q);
+      if(i===0){best=best===null?0:Math.min(best,0);}
+      else if(i>0&&best===null){best=1;}
+    }
+    if(f.n.toLowerCase().includes(q)&&best===null) best=1;
+    if(best===null) return;
+    const hit=f.a.find(a=>a.startsWith(q))||f.a.find(a=>a.includes(q))||f.a[0];
+    const kc = f.u==="g" ? Math.round(f.c*(f.pw||100)/100)
+             : f.u==="ml" ? Math.round(f.c*100) : Math.round(f.c);
+    push(f.n,hit,fmt(kc)+" cal",best);
+  });
+  Object.keys(LEARNED||{}).forEach(k=>{
+    const r=LEARNED[k];
+    if(k.includes(q)||(r.name||"").toLowerCase().includes(q))
+      push(r.name||k,(r.name||k).toLowerCase(),"yours",k.startsWith(q)?0:1);
+  });
+  Object.keys(BCMEM||{}).forEach(c=>{
+    const r=BCMEM[c];
+    if((r.name||"").toLowerCase().includes(q))
+      push(r.name,r.name.toLowerCase(),"scanned",1);
+  });
+  out.sort((a,b)=>a.rank-b.rank||a.nr-b.nr||a.label.length-b.label.length);
+  return out.slice(0,8);
+}
+
+function hideSugg(){ suggBox.hidden=true; suggBox.innerHTML=""; suggItems=[]; suggAt=-1; }
+
+function showSugg(){
+  const {seg}=lastSegment(input.value);
+  suggItems=suggFor(seg);
+  if(!suggItems.length){ hideSugg(); return; }
+  suggBox.innerHTML=""; suggAt=-1;
+  suggItems.forEach((it,i)=>{
+    const b=document.createElement("button");b.type="button";b.setAttribute("role","option");
+    const n=document.createElement("span");n.className="sn";n.textContent=it.label;
+    const k=document.createElement("span");k.className="sk";k.textContent=it.note;
+    b.append(n,k);
+    b.onmousedown=e=>e.preventDefault();          // don't blur the field first
+    b.onclick=()=>chooseSugg(i);
+    suggBox.appendChild(b);
+  });
+  suggBox.hidden=false;
+}
+
+function chooseSugg(i){
+  const it=suggItems[i]; if(!it) return;
+  const {head,seg}=lastSegment(input.value);
+  input.value=head+(head?" ":"")+qtyPrefix(seg)+it.insert;
+  hideSugg(); input.focus(); buzz(10);
+}
+
+input.addEventListener("input",showSugg);
+input.addEventListener("focus",showSugg);
+input.addEventListener("blur",()=>setTimeout(hideSugg,160));
+input.addEventListener("keydown",e=>{
+  if(suggBox.hidden||!suggItems.length) return;
+  if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+    e.preventDefault();
+    suggAt=(suggAt+(e.key==="ArrowDown"?1:suggItems.length-1))%suggItems.length;
+    [...suggBox.children].forEach((c,i)=>c.setAttribute("aria-selected",String(i===suggAt)));
+  }else if(e.key==="Enter"&&suggAt>=0){ e.preventDefault(); chooseSugg(suggAt); }
+  else if(e.key==="Escape"){ hideSugg(); }
+});
 
 
 loadLocal();render();showLearnedCount();renderQuick();
